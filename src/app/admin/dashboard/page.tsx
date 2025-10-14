@@ -162,7 +162,7 @@ export default function DashboardPage() {
   const handleSelectDonator = (donator: Donator) => {
     setDonatorName(donator.name);
     setSelectedDonatorId(donator.id);
-    setSelectedGroup(donator.groupId);
+    setSelectedGroup(donator.groupId || '');
     setShowDonatorSuggestions(false);
     setFilteredDonators([]);
   };

@@ -10,21 +10,25 @@ export interface Group {
 export interface Donator {
   id: string;
   name: string;
-  amount: number;
   groupId: string;
   groupName: string;
-  notes?: string;
+  totalDonations: number;
+  donationCount: number;
   createdAt: Date;
+  lastUpdated?: Date;
 }
 
 export interface Donation {
   id: string;
+  donatorId: string;
   donatorName: string;
   amount: number;
   groupId: string;
   groupName: string;
   notes?: string;
   createdAt: Date;
+  createdBy?: string;
+  createdByEmail?: string;
 }
 
 export interface Target {

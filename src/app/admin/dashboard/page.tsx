@@ -12,11 +12,27 @@ interface Group {
   name: string;
 }
 
+// Interface untuk Donator
+interface Donator {
+  id: string;
+  name: string;
+  groupId: string;
+  groupName: string;
+  totalDonations: number;
+  donationCount: number;
+}
+
 export default function DashboardPage() {
   const [groups, setGroups] = useState<Group[]>([]);
+  const [donators, setDonators] = useState<Donator[]>([]);
   const [selectedGroup, setSelectedGroup] = useState('');
+  const [donatorName, setDonatorName] = useState('');
+  const [selectedDonatorId, setSelectedDonatorId] = useState('');
+  const [showDonatorSuggestions, setShowDonatorSuggestions] = useState(false);
+  const [filteredDonators, setFilteredDonators] = useState<Donator[]>([]);
   const [amount, setAmount] = useState('');
   const [displayAmount, setDisplayAmount] = useState('');
+  const [amountUnit, setAmountUnit] = useState<'ribu' | 'juta'>('juta');
   const [notes, setNotes] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -44,8 +60,16 @@ export default function DashboardPage() {
     const formattedValue = formatNumber(inputValue);
     
     setAmount(numericValue); // Simpan nilai numerik untuk database
-     setDisplayAmount(formattedValue); // Simpan nilai terformat untuk display
-   };
+    setDisplayAmount(formattedValue); // Simpan nilai terformat untuk display
+  };
+
+  // Fungsi untuk set amount dari tombol cepat
+  const setQuickAmount = (value: number) => {
+    const multiplier = amountUnit === 'juta' ? 1000000 : 1000;
+    const finalAmount = value * multiplier;
+    setAmount(finalAmount.toString());
+    setDisplayAmount(formatNumber(finalAmount.toString()));
+  };
 
   // Fungsi untuk handle perubahan input target amount
   const handleTargetAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -81,6 +105,59 @@ export default function DashboardPage() {
     }
   };
 
+  // Fungsi untuk mengambil data semua donatur dari Firestore
+  const fetchDonators = async () => {
+    try {
+      console.log('Fetching donators from Firestore...');
+      const querySnapshot = await getDocs(collection(db, 'donators'));
+      console.log('Donators query result:', querySnapshot.size, 'documents');
+      
+      const donatorsData = querySnapshot.docs.map(doc => ({
+        id: doc.id,
+        name: doc.data().name,
+        groupId: doc.data().groupId,
+        groupName: doc.data().groupName,
+        totalDonations: doc.data().totalDonations || 0,
+        donationCount: doc.data().donationCount || 0,
+      }));
+      console.log('Donators data:', donatorsData);
+      setDonators(donatorsData);
+    } catch (error) {
+      console.error('Error fetching donators:', error);
+    }
+  };
+
+  // Fungsi untuk handle perubahan input nama donatur dengan auto-complete
+  const handleDonatorNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const value = e.target.value;
+    setDonatorName(value);
+    
+    if (value.trim() === '') {
+      setFilteredDonators([]);
+      setShowDonatorSuggestions(false);
+      setSelectedDonatorId('');
+      setSelectedGroup('');
+      return;
+    }
+    
+    // Filter donators berdasarkan input
+    const filtered = donators.filter(donator =>
+      donator.name.toLowerCase().includes(value.toLowerCase())
+    );
+    
+    setFilteredDonators(filtered);
+    setShowDonatorSuggestions(filtered.length > 0);
+  };
+
+  // Fungsi untuk memilih donatur dari suggestions
+  const handleSelectDonator = (donator: Donator) => {
+    setDonatorName(donator.name);
+    setSelectedDonatorId(donator.id);
+    setSelectedGroup(donator.groupId);
+    setShowDonatorSuggestions(false);
+    setFilteredDonators([]);
+  };
+
   // Fungsi untuk mengambil target saat ini dari Firestore
   const fetchCurrentTarget = async () => {
     try {
@@ -99,9 +176,10 @@ export default function DashboardPage() {
     }
   };
 
-  // 1. Ambil data semua kelompok dan target dari Firestore saat halaman dimuat
+  // 1. Ambil data semua kelompok, donatur, dan target dari Firestore saat halaman dimuat
   useEffect(() => {
     fetchGroups();
+    fetchDonators();
     fetchCurrentTarget();
   }, []);
 
@@ -109,10 +187,10 @@ export default function DashboardPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    console.log('Form submitted with:', { selectedGroup, amount, notes });
+    console.log('Form submitted with:', { donatorName, selectedGroup, amount, notes });
     
-    if (!selectedGroup || !amount) {
-      setMessage('Error: Kelompok dan Nominal wajib diisi.');
+    if (!donatorName.trim() || !selectedGroup || !amount) {
+      setMessage('Error: Nama Donatur, Kelompok, dan Nominal wajib diisi.');
       return;
     }
 
@@ -121,8 +199,12 @@ export default function DashboardPage() {
       return;
     }
 
+    // Cari nama kelompok berdasarkan ID yang dipilih
+    const selectedGroupData = groups.find(group => group.id === selectedGroup);
+    const groupName = selectedGroupData ? selectedGroupData.name : 'Kelompok Tidak Diketahui';
+
     // Konfirmasi sebelum menyimpan
-    if (!confirm(`Anda yakin ingin menambahkan donasi Rp ${Number(amount).toLocaleString('id-ID')} ke kelompok yang dipilih?`)) {
+    if (!confirm(`Anda yakin ingin menambahkan donasi Rp ${Number(amount).toLocaleString('id-ID')} atas nama "${donatorName}" ke ${groupName}?`)) {
         return;
     }
 
@@ -137,11 +219,41 @@ export default function DashboardPage() {
         throw new Error("Admin tidak terautentikasi. Silakan login kembali.");
       }
       
-      // Cari nama kelompok berdasarkan ID yang dipilih
-      const selectedGroupData = groups.find(group => group.id === selectedGroup);
-      const groupName = selectedGroupData ? selectedGroupData.name : 'Kelompok Tidak Diketahui';
+      // Cari atau buat donatur
+      let donatorId = selectedDonatorId;
+      
+      if (!donatorId) {
+        // Donatur baru, buat dokumen donatur
+        const donatorData = {
+          name: donatorName.trim(),
+          groupId: selectedGroup,
+          groupName: groupName,
+          totalDonations: Number(amount),
+          donationCount: 1,
+          createdAt: serverTimestamp(),
+          lastUpdated: serverTimestamp()
+        };
+        
+        const donatorRef = await addDoc(collection(db, 'donators'), donatorData);
+        donatorId = donatorRef.id;
+        console.log('New donator created with ID:', donatorId);
+      } else {
+        // Donatur sudah ada, update total donasi
+        const donatorRef = doc(db, 'donators', donatorId);
+        await updateDoc(donatorRef, {
+          totalDonations: increment(Number(amount)),
+          donationCount: increment(1),
+          lastUpdated: serverTimestamp(),
+          // Update group jika berubah
+          groupId: selectedGroup,
+          groupName: groupName
+        });
+        console.log('Donator updated:', donatorId);
+      }
       
       const donationData = {
+        donatorId: donatorId,
+        donatorName: donatorName.trim(),
         groupId: selectedGroup,
         groupName: groupName,
         amount: Number(amount),
@@ -167,9 +279,14 @@ export default function DashboardPage() {
       });
       
       console.log('Group totalDonations updated successfully');
-      setMessage(`Sukses! Donasi Rp ${Number(amount).toLocaleString('id-ID')} berhasil ditambahkan.`);
+      setMessage(`Sukses! Donasi Rp ${Number(amount).toLocaleString('id-ID')} atas nama "${donatorName}" berhasil ditambahkan ke ${groupName}.`);
+      
+      // Refresh donators list
+      await fetchDonators();
       
       // Reset form
+      setDonatorName('');
+      setSelectedDonatorId('');
       setSelectedGroup('');
       setAmount('');
       setDisplayAmount('');
@@ -488,9 +605,52 @@ export default function DashboardPage() {
           
           <h2 className="text-xl font-semibold text-yellow-300 mb-4">Input Donasi Baru</h2>
           <form onSubmit={handleSubmit} className="space-y-4">
+            {/* Input Nama Donatur dengan Auto-complete */}
+            <div className="relative">
+              <label htmlFor="donatorName" className="block text-sm font-medium text-yellow-200 mb-2">
+                Nama Donatur <span className="text-red-400">*</span>
+              </label>
+              <input
+                type="text"
+                id="donatorName"
+                value={donatorName}
+                onChange={handleDonatorNameChange}
+                onFocus={() => donatorName && filteredDonators.length > 0 && setShowDonatorSuggestions(true)}
+                onBlur={() => setTimeout(() => setShowDonatorSuggestions(false), 200)}
+                required
+                className="w-full input-inset px-3 py-2"
+                placeholder="Ketik nama donatur..."
+                autoComplete="off"
+              />
+              {showDonatorSuggestions && filteredDonators.length > 0 && (
+                <div className="absolute z-10 w-full mt-1 bg-gray-800 border border-yellow-400 rounded-lg shadow-lg max-h-60 overflow-y-auto">
+                  {filteredDonators.map((donator) => (
+                    <button
+                      key={donator.id}
+                      type="button"
+                      onClick={() => handleSelectDonator(donator)}
+                      className="w-full text-left px-4 py-2 hover:bg-yellow-600 hover:bg-opacity-20 transition-colors border-b border-gray-700 last:border-b-0"
+                    >
+                      <div className="flex justify-between items-center">
+                        <div>
+                          <div className="text-yellow-200 font-semibold">{donator.name}</div>
+                          <div className="text-xs text-gray-400">{donator.groupName}</div>
+                        </div>
+                        <div className="text-xs text-green-400">
+                          Total: Rp {donator.totalDonations.toLocaleString('id-ID')}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p className="text-xs text-gray-400 mt-1">Ketik untuk mencari donatur yang sudah ada atau masukkan nama baru</p>
+            </div>
+
+            {/* Pilih Kelompok */}
             <div>
               <label htmlFor="group" className="block text-sm font-medium text-yellow-200 mb-2">
-                Pilih Kelompok
+                Kelompok <span className="text-red-400">*</span>
               </label>
               <select
                 id="group"
@@ -506,12 +666,85 @@ export default function DashboardPage() {
                   </option>
                 ))}
               </select>
+              {selectedDonatorId && (
+                <p className="text-xs text-green-400 mt-1">
+                  <i className="fas fa-info-circle mr-1"></i>
+                  Kelompok terisi otomatis dari data donatur
+                </p>
+              )}
             </div>
 
+            {/* Input Nominal dengan Tombol Cepat */}
             <div>
               <label htmlFor="amount" className="block text-sm font-medium text-yellow-200 mb-2">
-                Jumlah Donasi (Rp)
+                Jumlah Donasi <span className="text-red-400">*</span>
               </label>
+              
+              {/* Pilihan Satuan */}
+              <div className="flex gap-2 mb-2">
+                <button
+                  type="button"
+                  onClick={() => setAmountUnit('ribu')}
+                  className={`btn-skeuo px-4 py-2 text-sm transition-colors ${
+                    amountUnit === 'ribu' 
+                      ? 'bg-yellow-600 text-white' 
+                      : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+                  }`}
+                >
+                  Ribu (K)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAmountUnit('juta')}
+                  className={`btn-skeuo px-4 py-2 text-sm transition-colors ${
+                    amountUnit === 'juta' 
+                      ? 'bg-yellow-600 text-white' 
+                      : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+                  }`}
+                >
+                  Juta (M)
+                </button>
+              </div>
+
+              {/* Tombol Cepat Nominal */}
+              <div className="grid grid-cols-5 gap-2 mb-2">
+                <button
+                  type="button"
+                  onClick={() => setQuickAmount(1)}
+                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
+                >
+                  1 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickAmount(10)}
+                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
+                >
+                  10 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickAmount(50)}
+                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
+                >
+                  50 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickAmount(100)}
+                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
+                >
+                  100 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickAmount(500)}
+                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
+                >
+                  500 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                </button>
+              </div>
+
               <input
                 type="text"
                 id="amount"
@@ -519,8 +752,13 @@ export default function DashboardPage() {
                 onChange={handleAmountChange}
                 required
                 className="w-full input-inset px-3 py-2"
-                placeholder="Masukkan jumlah donasi (contoh: 100.000)"
+                placeholder="Atau masukkan nominal manual (contoh: 100.000)"
               />
+              {displayAmount && (
+                <p className="text-xs text-yellow-400 mt-1">
+                  Nominal: Rp {Number(amount).toLocaleString('id-ID')}
+                </p>
+              )}
             </div>
 
             <div>

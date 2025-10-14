@@ -4,8 +4,17 @@
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { db } from '../lib/firebase';
-import { collection, onSnapshot, query, orderBy, limit, Timestamp, doc, getDoc } from 'firebase/firestore';
+import { collection, onSnapshot, query, orderBy, limit, Timestamp, doc, getDoc, where } from 'firebase/firestore';
 import { Group } from '../types';
+
+interface Donator {
+  id: string;
+  name: string;
+  groupId: string;
+  groupName: string;
+  totalDonations: number;
+  donationCount: number;
+}
 // ShinyText component removed
 
 // Fungsi helper untuk format mata uang Rupiah
@@ -77,10 +86,12 @@ const DecodeText = ({ value, duration = 1000 }: { value: number; duration?: numb
 };
 
 export default function Home() {
-  // State untuk menyimpan data groups, donations dan status loading
+  // State untuk menyimpan data groups, donations, donators dan status loading
   const [groups, setGroups] = useState<Group[]>([]);
+  const [donators, setDonators] = useState<Donator[]>([]);
   const [donations, setDonations] = useState<{
     id: string;
+    donatorName: string;
     groupName: string;
     amount: number;
     notes?: string;
@@ -88,6 +99,15 @@ export default function Home() {
   }[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [targetAmount, setTargetAmount] = useState(10000000);
+  
+  // Kategori threshold untuk donasi
+  const categories = [
+    { threshold: 1000000000, label: '≥ 1 Miliar', icon: '👑' },
+    { threshold: 500000000, label: '≥ 500 Juta', icon: '💎' },
+    { threshold: 100000000, label: '≥ 100 Juta', icon: '🌟' },
+    { threshold: 10000000, label: '≥ 10 Juta', icon: '⭐' },
+    { threshold: 1000000, label: '≥ 1 Juta', icon: '✨' },
+  ];
 
   // Fungsi untuk mengambil target dari Firestore
   const fetchTarget = async () => {
@@ -113,6 +133,9 @@ export default function Home() {
     // berdasarkan totalDonasi secara descending (terbesar ke terkecil)
     const groupsQuery = query(collection(db, 'groups'), orderBy('totalDonations', 'desc'));
     
+    // Query untuk mengambil donatur berdasarkan total donasi
+    const donatorsQuery = query(collection(db, 'donators'), orderBy('totalDonations', 'desc'));
+    
     // Query untuk mengambil donasi individual terbaru
     const donationsQuery = query(
       collection(db, 'donations'), 
@@ -132,10 +155,23 @@ export default function Home() {
        console.error('Error fetching groups:', error);
      });
     
+    // onSnapshot untuk donators
+    const unsubscribeDonators = onSnapshot(donatorsQuery, (querySnapshot) => {
+      const donatorsData: Donator[] = [];
+      querySnapshot.forEach((doc) => {
+        donatorsData.push({ id: doc.id, ...doc.data() } as Donator);
+      });
+      console.log('Donators data loaded:', donatorsData);
+      setDonators(donatorsData);
+    }, (error) => {
+      console.error('Error fetching donators:', error);
+    });
+    
     // onSnapshot untuk donations
     const unsubscribeDonations = onSnapshot(donationsQuery, (querySnapshot) => {
       const donationsData: {
         id: string;
+        donatorName: string;
         groupName: string;
         amount: number;
         notes?: string;
@@ -144,6 +180,7 @@ export default function Home() {
       querySnapshot.forEach((doc) => {
         donationsData.push({ id: doc.id, ...doc.data() } as {
           id: string;
+          donatorName: string;
           groupName: string;
           amount: number;
           notes?: string;
@@ -152,7 +189,7 @@ export default function Home() {
       });
       console.log('Donations data loaded:', donationsData);
        setDonations(donationsData);
-       setIsLoading(false); // Matikan status loading setelah kedua data dimuat
+       setIsLoading(false); // Matikan status loading setelah data dimuat
      }, (error) => {
        console.error('Error fetching donations:', error);
        setIsLoading(false);
@@ -162,6 +199,7 @@ export default function Home() {
     // Ini sangat penting untuk mencegah memory leak
     return () => {
       unsubscribeGroups();
+      unsubscribeDonators();
       unsubscribeDonations();
     };
   }, []); // Array kosong berarti efek ini hanya berjalan sekali saat komponen mount
@@ -251,7 +289,7 @@ export default function Home() {
                 <li key={donation.id} className="panel bg-opacity-20 p-3 rounded-lg flex justify-between items-center text-sm animate-slide-in" style={{animationDelay: `${index * 0.05}s`}}>
                   <div className="flex flex-col">
                     <span className="font-semibold text-white">
-                      {donation.groupName || 'Kelompok Tidak Diketahui'}
+                      {donation.donatorName ? `${donation.donatorName} - ${donation.groupName}` : donation.groupName || 'Kelompok Tidak Diketahui'}
                     </span>
                     <span className="text-xs text-gray-300">
                       {donation.createdAt && donation.createdAt.toDate ? 
@@ -274,6 +312,51 @@ export default function Home() {
               ))
             )}
           </ul>
+        </div>
+      </div>
+
+      {/* Kategori Donasi Panel */}
+      <div className="mt-8">
+        <h2 className="text-2xl md:text-3xl text-yellow-300 mb-6 text-center tracking-wider font-bold">
+          🏆 Kategori Donatur Berdasarkan Nominal
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {categories.map((category) => {
+            const categoryDonators = donators.filter(d => d.totalDonations >= category.threshold);
+            return (
+              <div key={category.threshold} className="panel p-4">
+                <h3 className="text-lg font-bold text-yellow-300 mb-3 flex items-center gap-2">
+                  <span className="text-2xl">{category.icon}</span>
+                  {category.label}
+                  <span className="text-sm text-gray-400">({categoryDonators.length})</span>
+                </h3>
+                <ul className="space-y-2 max-h-64 overflow-y-auto pr-2">
+                  {categoryDonators.length === 0 ? (
+                    <li className="text-center text-gray-500 text-sm py-4">Belum ada donatur di kategori ini</li>
+                  ) : (
+                    categoryDonators.map((donator, index) => (
+                      <li key={donator.id} className="panel bg-opacity-10 p-2 rounded-lg text-sm animate-slide-in" style={{animationDelay: `${index * 0.05}s`}}>
+                        <div className="flex justify-between items-start">
+                          <div className="flex-1">
+                            <div className="font-semibold text-yellow-200">{donator.name}</div>
+                            <div className="text-xs text-gray-400">{donator.groupName}</div>
+                          </div>
+                          <div className="text-right ml-2">
+                            <div className="font-bold text-green-400 text-xs">
+                              {formatRupiah(donator.totalDonations)}
+                            </div>
+                            <div className="text-xs text-gray-500">
+                              {donator.donationCount}x donasi
+                            </div>
+                          </div>
+                        </div>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </div>
+            );
+          })}
         </div>
       </div>
 

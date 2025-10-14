@@ -2,7 +2,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { collection, getDocs, addDoc, serverTimestamp, doc, updateDoc, increment, setDoc, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, addDoc, serverTimestamp, doc, updateDoc, increment, setDoc, writeBatch, getDoc } from 'firebase/firestore';
 import { db, auth } from '../../../lib/firebase';
 import { useRouter } from 'next/navigation';
 
@@ -43,6 +43,8 @@ export default function DashboardPage() {
   const [currentTarget, setCurrentTarget] = useState(10000000);
   const [showTargetForm, setShowTargetForm] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [showDeleteGroupModal, setShowDeleteGroupModal] = useState(false);
+  const [selectedGroupsToDelete, setSelectedGroupsToDelete] = useState<string[]>([]);
   const router = useRouter();
 
   // Fungsi untuk format angka dengan titik satuan
@@ -63,12 +65,14 @@ export default function DashboardPage() {
     setDisplayAmount(formattedValue); // Simpan nilai terformat untuk display
   };
 
-  // Fungsi untuk set amount dari tombol cepat
-  const setQuickAmount = (value: number) => {
+  // Fungsi untuk increment amount (cumulative)
+  const incrementAmount = (value: number) => {
     const multiplier = amountUnit === 'juta' ? 1000000 : 1000;
-    const finalAmount = value * multiplier;
-    setAmount(finalAmount.toString());
-    setDisplayAmount(formatNumber(finalAmount.toString()));
+    const incrementValue = value * multiplier;
+    const currentAmount = Number(amount) || 0;
+    const newAmount = currentAmount + incrementValue;
+    setAmount(newAmount.toString());
+    setDisplayAmount(formatNumber(newAmount.toString()));
   };
 
   // Fungsi untuk handle perubahan input target amount
@@ -131,6 +135,11 @@ export default function DashboardPage() {
   const handleDonatorNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
     setDonatorName(value);
+    
+    // Clear selected donator when user manually types (to avoid stale ID)
+    if (selectedDonatorId) {
+      setSelectedDonatorId('');
+    }
     
     if (value.trim() === '') {
       setFilteredDonators([]);
@@ -203,11 +212,6 @@ export default function DashboardPage() {
     const selectedGroupData = groups.find(group => group.id === selectedGroup);
     const groupName = selectedGroupData ? selectedGroupData.name : 'Kelompok Tidak Diketahui';
 
-    // Konfirmasi sebelum menyimpan
-    if (!confirm(`Anda yakin ingin menambahkan donasi Rp ${Number(amount).toLocaleString('id-ID')} atas nama "${donatorName}" ke ${groupName}?`)) {
-        return;
-    }
-
     setIsLoading(true);
     setMessage('');
 
@@ -238,17 +242,41 @@ export default function DashboardPage() {
         donatorId = donatorRef.id;
         console.log('New donator created with ID:', donatorId);
       } else {
-        // Donatur sudah ada, update total donasi
+        // Donatur sudah ada, verifikasi apakah masih ada di database
         const donatorRef = doc(db, 'donators', donatorId);
-        await updateDoc(donatorRef, {
-          totalDonations: increment(Number(amount)),
-          donationCount: increment(1),
-          lastUpdated: serverTimestamp(),
-          // Update group jika berubah
-          groupId: selectedGroup,
-          groupName: groupName
-        });
-        console.log('Donator updated:', donatorId);
+        const donatorSnap = await getDoc(donatorRef);
+        
+        if (donatorSnap.exists()) {
+          // Donator exists, update it
+          await updateDoc(donatorRef, {
+            totalDonations: increment(Number(amount)),
+            donationCount: increment(1),
+            lastUpdated: serverTimestamp(),
+            // Update group jika berubah
+            groupId: selectedGroup,
+            groupName: groupName
+          });
+          console.log('Donator updated:', donatorId);
+        } else {
+          // Donator tidak ada lagi, buat baru
+          console.log('Donator not found, creating new one');
+          const donatorData = {
+            name: donatorName.trim(),
+            groupId: selectedGroup,
+            groupName: groupName,
+            totalDonations: Number(amount),
+            donationCount: 1,
+            createdAt: serverTimestamp(),
+            lastUpdated: serverTimestamp()
+          };
+          
+          const newDonatorRef = await addDoc(collection(db, 'donators'), donatorData);
+          donatorId = newDonatorRef.id;
+          console.log('New donator created with ID:', donatorId);
+          
+          // Clear selected donator ID to avoid future issues
+          setSelectedDonatorId('');
+        }
       }
       
       const donationData = {
@@ -392,13 +420,81 @@ export default function DashboardPage() {
     }
   };
 
-  // Fungsi untuk mereset semua data donasi
+  // Fungsi untuk mereset semua data (donations, groups, donators)
   const handleResetAllData = async () => {
-    if (!confirm('PERINGATAN: Anda akan menghapus SEMUA data donasi dan mereset total donasi semua kelompok ke 0. Tindakan ini TIDAK DAPAT DIBATALKAN. Apakah Anda yakin?')) {
+    setIsLoading(true);
+    setMessage('');
+
+    try {
+      const user = auth.currentUser;
+      if (!user) {
+        throw new Error("Admin tidak terautentikasi. Silakan login kembali.");
+      }
+
+      // Batch untuk menghapus semua data
+      const batch = writeBatch(db);
+
+      // 1. Hapus semua donasi
+      const donationsSnapshot = await getDocs(collection(db, 'donations'));
+      donationsSnapshot.forEach((donationDoc) => {
+        batch.delete(donationDoc.ref);
+      });
+
+      // 2. Hapus semua groups
+      const groupsSnapshot = await getDocs(collection(db, 'groups'));
+      groupsSnapshot.forEach((groupDoc) => {
+        batch.delete(groupDoc.ref);
+      });
+
+      // 3. Hapus semua donators
+      const donatorsSnapshot = await getDocs(collection(db, 'donators'));
+      donatorsSnapshot.forEach((donatorDoc) => {
+        batch.delete(donatorDoc.ref);
+      });
+
+      // Commit batch
+      await batch.commit();
+
+      setMessage('Sukses! Semua data (donasi, kelompok, dan donatur) telah dihapus.');
+      setShowResetConfirm(false);
+      
+      // Refresh data
+      await fetchGroups();
+      await fetchDonators();
+    } catch (error) {
+      console.error("Error resetting data: ", error);
+      setMessage(`Gagal mereset data: ${error instanceof Error ? error.message : 'Terjadi kesalahan tidak dikenal'}`);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Fungsi untuk toggle select all groups
+  const handleToggleSelectAll = () => {
+    if (selectedGroupsToDelete.length === groups.length) {
+      setSelectedGroupsToDelete([]);
+    } else {
+      setSelectedGroupsToDelete(groups.map(g => g.id));
+    }
+  };
+
+  // Fungsi untuk toggle individual group selection
+  const handleToggleGroupSelection = (groupId: string) => {
+    if (selectedGroupsToDelete.includes(groupId)) {
+      setSelectedGroupsToDelete(selectedGroupsToDelete.filter(id => id !== groupId));
+    } else {
+      setSelectedGroupsToDelete([...selectedGroupsToDelete, groupId]);
+    }
+  };
+
+  // Fungsi untuk menghapus kelompok yang dipilih
+  const handleDeleteSelectedGroups = async () => {
+    if (selectedGroupsToDelete.length === 0) {
+      setMessage('Error: Pilih minimal satu kelompok untuk dihapus.');
       return;
     }
 
-    if (!confirm('Konfirmasi sekali lagi: Apakah Anda benar-benar yakin ingin menghapus SEMUA data donasi?')) {
+    if (!confirm(`Anda yakin ingin menghapus ${selectedGroupsToDelete.length} kelompok? Semua data donasi terkait kelompok ini juga akan dihapus.`)) {
       return;
     }
 
@@ -411,33 +507,44 @@ export default function DashboardPage() {
         throw new Error("Admin tidak terautentikasi. Silakan login kembali.");
       }
 
-      // Batch untuk menghapus semua donasi dan reset group totals
       const batch = writeBatch(db);
 
-      // 1. Hapus semua donasi
+      // Hapus semua donations terkait kelompok yang dipilih
       const donationsSnapshot = await getDocs(collection(db, 'donations'));
       donationsSnapshot.forEach((donationDoc) => {
-        batch.delete(donationDoc.ref);
+        const donationData = donationDoc.data();
+        if (selectedGroupsToDelete.includes(donationData.groupId)) {
+          batch.delete(donationDoc.ref);
+        }
       });
 
-      // 2. Reset semua group totals
-      const groupsSnapshot = await getDocs(collection(db, 'groups'));
-      groupsSnapshot.forEach((groupDoc) => {
-        batch.update(groupDoc.ref, {
-          totalDonations: 0,
-          donationCount: 0,
-          lastUpdated: serverTimestamp()
-        });
+      // Hapus semua donators terkait kelompok yang dipilih
+      const donatorsSnapshot = await getDocs(collection(db, 'donators'));
+      donatorsSnapshot.forEach((donatorDoc) => {
+        const donatorData = donatorDoc.data();
+        if (selectedGroupsToDelete.includes(donatorData.groupId)) {
+          batch.delete(donatorDoc.ref);
+        }
       });
 
-      // Commit batch
+      // Hapus groups yang dipilih
+      selectedGroupsToDelete.forEach((groupId) => {
+        const groupRef = doc(db, 'groups', groupId);
+        batch.delete(groupRef);
+      });
+
       await batch.commit();
 
-      setMessage('Sukses! Semua data donasi telah dihapus dan total donasi kelompok telah direset ke 0.');
-      setShowResetConfirm(false);
+      setMessage(`Sukses! ${selectedGroupsToDelete.length} kelompok dan data terkait berhasil dihapus.`);
+      setShowDeleteGroupModal(false);
+      setSelectedGroupsToDelete([]);
+      
+      // Refresh data
+      await fetchGroups();
+      await fetchDonators();
     } catch (error) {
-      console.error("Error resetting data: ", error);
-      setMessage(`Gagal mereset data: ${error instanceof Error ? error.message : 'Terjadi kesalahan tidak dikenal'}`);
+      console.error("Error deleting groups: ", error);
+      setMessage(`Gagal menghapus kelompok: ${error instanceof Error ? error.message : 'Terjadi kesalahan tidak dikenal'}`);
     } finally {
       setIsLoading(false);
     }
@@ -449,14 +556,23 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="min-h-screen p-8">
+    <div className="min-h-screen p-4 sm:p-8">
+      {/* Logo di tengah atas */}
+      <div className="w-full flex justify-center mb-4 sm:mb-6">
+        <img 
+          src="/logo-kkq.png" 
+          alt="Logo" 
+          className="h-12 sm:h-16 md:h-20 w-auto opacity-100 hover:scale-105 transition-all duration-300"
+        />
+      </div>
+      
       <div className="max-w-4xl mx-auto">
-        <div className="panel p-6">
-          <div className="flex justify-between items-center mb-6">
-            <h1 className="text-3xl font-bold text-yellow-300">Dashboard Admin</h1>
+        <div className="panel p-4 sm:p-6">
+          <div className="flex flex-col sm:flex-row justify-between items-center gap-4 mb-6">
+            <h1 className="text-2xl sm:text-3xl font-bold text-yellow-300">Dashboard Admin</h1>
             <button
               onClick={handleLogout}
-              className="btn-skeuo btn-clear text-sm py-2 px-4"
+              className="btn-skeuo btn-clear text-sm py-2 px-4 w-full sm:w-auto"
             >
               <i className="fas fa-sign-out-alt mr-2"></i>Logout
             </button>
@@ -524,21 +640,35 @@ export default function DashboardPage() {
                 <h2 className="text-xl font-semibold text-yellow-300">Manajemen Data</h2>
                 <p className="text-yellow-200 text-sm">Kelola data donasi dan kelompok</p>
               </div>
-              <button
-                onClick={() => setShowResetConfirm(true)}
-                className="btn-skeuo bg-red-700 hover:bg-red-800 text-white px-4 py-2 shadow-lg"
-              >
-                Reset Semua Data
-              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setShowDeleteGroupModal(true)}
+                  className="btn-skeuo bg-orange-700 hover:bg-orange-800 text-white px-4 py-2 shadow-lg"
+                  disabled={groups.length === 0}
+                >
+                  <i className="fas fa-trash mr-2"></i>Hapus Kelompok
+                </button>
+                <button
+                  onClick={() => setShowResetConfirm(true)}
+                  className="btn-skeuo bg-red-700 hover:bg-red-800 text-white px-4 py-2 shadow-lg"
+                >
+                  <i className="fas fa-exclamation-triangle mr-2"></i>Reset Semua Data
+                </button>
+              </div>
             </div>
 
             {showResetConfirm && (
               <div className="bg-red-900 bg-opacity-20 border border-red-500 rounded-lg p-4">
-                <h3 className="text-lg font-semibold text-red-300 mb-2">Konfirmasi Reset Data</h3>
+                <h3 className="text-lg font-semibold text-red-300 mb-2">Konfirmasi Reset Semua Data</h3>
                 <p className="text-red-200 mb-4">
-                  Tindakan ini akan menghapus SEMUA data donasi dan mereset total donasi semua kelompok ke 0. 
-                  Tindakan ini TIDAK DAPAT DIBATALKAN.
+                  Tindakan ini akan menghapus SEMUA data termasuk:
                 </p>
+                <ul className="list-disc list-inside text-red-200 mb-4 space-y-1">
+                  <li>Semua donasi</li>
+                  <li>Semua kelompok</li>
+                  <li>Semua data donatur</li>
+                </ul>
+                <p className="text-red-300 font-semibold mb-4">Tindakan ini TIDAK DAPAT DIBATALKAN!</p>
                 <div className="flex gap-2">
                   <button
                     onClick={handleResetAllData}
@@ -558,50 +688,82 @@ export default function DashboardPage() {
             )}
           </div>
 
-          {/* Form Tambah Kelompok */}
-          {showAddGroup && (
-            <div className="mb-6 panel p-4">
-              <h2 className="text-xl font-semibold text-yellow-300 mb-4">Tambah Kelompok Baru</h2>
-              <form onSubmit={handleAddGroup} className="flex gap-3">
-                <input
-                  type="text"
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                  placeholder="Nama kelompok (contoh: Kelompok A - Masjid Al-Ikhlas)"
-                  className="flex-1 input-inset px-3 py-2"
-                  disabled={isLoading}
-                  required
-                />
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white font-semibold px-4 py-2 disabled:opacity-50 shadow-lg"
-                >
-                  <i className="fas fa-plus mr-2"></i>{isLoading ? 'Menambah...' : 'Tambah'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAddGroup(false)}
-                  className="btn-skeuo btn-clear px-4 py-2"
-                  disabled={isLoading}
-                >
-                  Batal
-                </button>
-              </form>
+          {/* Delete Group Modal */}
+          {showDeleteGroupModal && (
+            <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+              <div className="panel p-6 max-w-2xl w-full max-h-[80vh] overflow-y-auto">
+                <h3 className="text-2xl font-semibold text-yellow-300 mb-4">
+                  <i className="fas fa-trash mr-2"></i>Hapus Kelompok
+                </h3>
+                <p className="text-yellow-200 mb-4">
+                  Pilih kelompok yang ingin dihapus. Semua data donasi terkait kelompok yang dipilih juga akan dihapus.
+                </p>
+                
+                {groups.length > 0 ? (
+                  <>
+                    <div className="mb-4">
+                      <label className="flex items-center space-x-2 cursor-pointer hover:bg-yellow-600 hover:bg-opacity-10 p-2 rounded">
+                        <input
+                          type="checkbox"
+                          checked={selectedGroupsToDelete.length === groups.length}
+                          onChange={handleToggleSelectAll}
+                          className="w-5 h-5"
+                        />
+                        <span className="text-yellow-300 font-semibold">Pilih Semua</span>
+                      </label>
+                    </div>
+                    
+                    <div className="space-y-2 mb-6 max-h-60 overflow-y-auto border border-gray-700 rounded-lg p-2">
+                      {groups.map((group) => (
+                        <label
+                          key={group.id}
+                          className="flex items-center space-x-2 cursor-pointer hover:bg-yellow-600 hover:bg-opacity-10 p-2 rounded transition-colors"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedGroupsToDelete.includes(group.id)}
+                            onChange={() => handleToggleGroupSelection(group.id)}
+                            className="w-5 h-5"
+                          />
+                          <span className="text-yellow-200">{group.name}</span>
+                        </label>
+                      ))}
+                    </div>
+                    
+                    {selectedGroupsToDelete.length > 0 && (
+                      <p className="text-orange-400 mb-4">
+                        <i className="fas fa-exclamation-triangle mr-2"></i>
+                        {selectedGroupsToDelete.length} kelompok dipilih untuk dihapus
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-gray-400 mb-4">Tidak ada kelompok tersedia.</p>
+                )}
+                
+                <div className="flex gap-2">
+                  <button
+                    onClick={handleDeleteSelectedGroups}
+                    disabled={isLoading || selectedGroupsToDelete.length === 0}
+                    className="btn-skeuo bg-red-700 hover:bg-red-800 text-white px-4 py-2 disabled:opacity-50 shadow-lg"
+                  >
+                    {isLoading ? 'Menghapus...' : 'Hapus Kelompok Terpilih'}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowDeleteGroupModal(false);
+                      setSelectedGroupsToDelete([]);
+                    }}
+                    className="btn-skeuo btn-clear px-4 py-2"
+                    disabled={isLoading}
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
             </div>
           )}
-          
-          {/* Tombol untuk menampilkan form tambah kelompok */}
-          {!showAddGroup && groups.length > 0 && (
-            <div className="mb-4">
-              <button
-                onClick={() => setShowAddGroup(true)}
-                className="btn-skeuo bg-green-700 hover:bg-green-800 text-white font-semibold px-4 py-2 text-sm shadow-lg"
-              >
-                <i className="fas fa-plus mr-2"></i>Tambah Kelompok Baru
-              </button>
-            </div>
-          )}
+
           
           <h2 className="text-xl font-semibold text-yellow-300 mb-4">Input Donasi Baru</h2>
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -618,7 +780,9 @@ export default function DashboardPage() {
                 onFocus={() => donatorName && filteredDonators.length > 0 && setShowDonatorSuggestions(true)}
                 onBlur={() => setTimeout(() => setShowDonatorSuggestions(false), 200)}
                 required
-                className="w-full input-inset px-3 py-2"
+                className={`w-full input-inset px-3 py-2 ${
+                  selectedDonatorId ? 'border-2 border-green-500' : ''
+                }`}
                 placeholder="Ketik nama donatur..."
                 autoComplete="off"
               />
@@ -644,29 +808,79 @@ export default function DashboardPage() {
                   ))}
                 </div>
               )}
-              <p className="text-xs text-gray-400 mt-1">Ketik untuk mencari donatur yang sudah ada atau masukkan nama baru</p>
+              {selectedDonatorId ? (
+                <p className="text-xs text-green-400 mt-1">
+                  <i className="fas fa-check-circle mr-1"></i>
+                  Donatur yang sudah ada dipilih - donasi akan ditambahkan ke riwayat mereka
+                </p>
+              ) : (
+                <p className="text-xs text-gray-400 mt-1">Ketik untuk mencari donatur yang sudah ada atau masukkan nama baru</p>
+              )}
             </div>
 
-            {/* Pilih Kelompok */}
+            {/* Pilih Kelompok dengan tombol Add Group */}
             <div>
               <label htmlFor="group" className="block text-sm font-medium text-yellow-200 mb-2">
                 Kelompok <span className="text-red-400">*</span>
               </label>
-              <select
-                id="group"
-                value={selectedGroup}
-                onChange={(e) => setSelectedGroup(e.target.value)}
-                required
-                className="w-full input-inset px-3 py-2"
-              >
-                <option value="">-- Pilih Kelompok --</option>
-                {groups.map((group) => (
-                  <option key={group.id} value={group.id}>
-                    {group.name}
-                  </option>
-                ))}
-              </select>
-              {selectedDonatorId && (
+              <div className="flex gap-2">
+                {!showAddGroup ? (
+                  <>
+                    <select
+                      id="group"
+                      value={selectedGroup}
+                      onChange={(e) => setSelectedGroup(e.target.value)}
+                      required
+                      className="flex-1 input-inset px-3 py-2"
+                    >
+                      <option value="">-- Pilih Kelompok --</option>
+                      {groups.map((group) => (
+                        <option key={group.id} value={group.id}>
+                          {group.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddGroup(true)}
+                      className="btn-skeuo bg-green-700 hover:bg-green-800 text-white px-4 py-2 shadow-lg whitespace-nowrap"
+                    >
+                      <i className="fas fa-plus mr-2"></i>Tambah
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      value={newGroupName}
+                      onChange={(e) => setNewGroupName(e.target.value)}
+                      placeholder="Nama kelompok baru"
+                      className="flex-1 input-inset px-3 py-2"
+                      disabled={isLoading}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddGroup}
+                      disabled={isLoading || !newGroupName.trim()}
+                      className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-4 py-2 disabled:opacity-50 shadow-lg whitespace-nowrap"
+                    >
+                      <i className="fas fa-check mr-2"></i>Simpan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddGroup(false);
+                        setNewGroupName('');
+                      }}
+                      className="btn-skeuo btn-clear px-4 py-2"
+                      disabled={isLoading}
+                    >
+                      <i className="fas fa-times"></i>
+                    </button>
+                  </>
+                )}
+              </div>
+              {selectedDonatorId && !showAddGroup && (
                 <p className="text-xs text-green-400 mt-1">
                   <i className="fas fa-info-circle mr-1"></i>
                   Kelompok terisi otomatis dari data donatur
@@ -674,12 +888,28 @@ export default function DashboardPage() {
               )}
             </div>
 
-            {/* Input Nominal dengan Tombol Cepat */}
+            {/* Input Nominal dengan Tombol Increment */}
             <div>
               <label htmlFor="amount" className="block text-sm font-medium text-yellow-200 mb-2">
                 Jumlah Donasi <span className="text-red-400">*</span>
               </label>
               
+              <input
+                type="text"
+                id="amount"
+                value={displayAmount}
+                onChange={handleAmountChange}
+                required
+                className="w-full input-inset px-3 py-2 mb-2"
+                placeholder="Masukkan nominal (contoh: 100.000)"
+              />
+              
+              {displayAmount && (
+                <p className="text-xs text-yellow-400 mb-2">
+                  Nominal saat ini: Rp {Number(amount).toLocaleString('id-ID')}
+                </p>
+              )}
+
               {/* Pilihan Satuan */}
               <div className="flex gap-2 mb-2">
                 <button
@@ -706,59 +936,50 @@ export default function DashboardPage() {
                 </button>
               </div>
 
-              {/* Tombol Cepat Nominal */}
-              <div className="grid grid-cols-5 gap-2 mb-2">
-                <button
-                  type="button"
-                  onClick={() => setQuickAmount(1)}
-                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
-                >
-                  1 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickAmount(10)}
-                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
-                >
-                  10 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickAmount(50)}
-                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
-                >
-                  50 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickAmount(100)}
-                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
-                >
-                  100 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickAmount(500)}
-                  className="btn-skeuo bg-blue-700 hover:bg-blue-800 text-white px-2 py-2 text-sm shadow-lg"
-                >
-                  500 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
-                </button>
-              </div>
-
-              <input
-                type="text"
-                id="amount"
-                value={displayAmount}
-                onChange={handleAmountChange}
-                required
-                className="w-full input-inset px-3 py-2"
-                placeholder="Atau masukkan nominal manual (contoh: 100.000)"
-              />
-              {displayAmount && (
-                <p className="text-xs text-yellow-400 mt-1">
-                  Nominal: Rp {Number(amount).toLocaleString('id-ID')}
+              {/* Tombol Increment Nominal */}
+              <div className="mb-2">
+                <p className="text-xs text-gray-400 mb-2">
+                  <i className="fas fa-info-circle mr-1"></i>
+                  Klik tombol untuk menambahkan nilai (kumulatif)
                 </p>
-              )}
+                <div className="grid grid-cols-5 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => incrementAmount(1)}
+                    className="btn-skeuo bg-green-700 hover:bg-green-800 text-white px-2 py-2 text-sm shadow-lg"
+                  >
+                    +1 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => incrementAmount(10)}
+                    className="btn-skeuo bg-green-700 hover:bg-green-800 text-white px-2 py-2 text-sm shadow-lg"
+                  >
+                    +10 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => incrementAmount(50)}
+                    className="btn-skeuo bg-green-700 hover:bg-green-800 text-white px-2 py-2 text-sm shadow-lg"
+                  >
+                    +50 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => incrementAmount(100)}
+                    className="btn-skeuo bg-green-700 hover:bg-green-800 text-white px-2 py-2 text-sm shadow-lg"
+                  >
+                    +100 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => incrementAmount(500)}
+                    className="btn-skeuo bg-green-700 hover:bg-green-800 text-white px-2 py-2 text-sm shadow-lg"
+                  >
+                    +500 {amountUnit === 'juta' ? 'Jt' : 'Rb'}
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div>

@@ -12,6 +12,11 @@ service cloud.firestore {
       allow write: if request.auth != null; // Hanya user terautentikasi bisa menulis
     }
 
+    match /donators/{document} {
+      allow read: if true;
+      allow write: if request.auth != null; // Hanya user terautentikasi bisa menulis
+    }
+
     // Rules untuk config collection (target donasi, dll)
     match /config/{document} {
       allow read: if true; // Semua orang bisa baca config

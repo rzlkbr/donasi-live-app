@@ -219,18 +219,18 @@ export default function Home() {
 
   return (
     <div className="min-h-screen relative">
-      {/* Logo di pojok kiri atas */}
-      <div className="fixed top-4 left-4 z-50">
+      {/* Logo di tengah atas - Centered horizontally */}
+      <div className="w-full flex justify-center pt-4 pb-2 sm:pt-6 sm:pb-4">
         <img 
           src="/logo-kkq.png" 
           alt="Logo" 
-          className="h-20 w-auto opacity-100 hover:opacity-100 transition-opacity duration-300"
+          className="h-16 sm:h-20 md:h-24 w-auto opacity-100 hover:scale-105 transition-all duration-300"
         />
       </div>
       
-      <main className="w-full max-w-4xl mx-auto px-4 py-8">
+      <main className="w-full max-w-4xl mx-auto px-4 py-4 sm:py-6">
       {/* Main Display Panel */}
-      <div className="panel p-6 md:p-8 my-8 text-center">
+      <div className="panel p-6 md:p-8 my-4 sm:my-6 text-center">
         <h1 className="text-2xl md:text-3xl text-yellow-300 tracking-wider font-bold">
           Total Donasi: <span className="text-4xl md:text-6xl font-extrabold block mt-2"><DecodeText value={totalDonation} duration={1500} /></span>
         </h1>

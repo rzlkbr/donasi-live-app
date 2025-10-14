@@ -52,7 +52,16 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4">
+    <div className="min-h-screen flex flex-col items-center justify-center p-4">
+      {/* Logo di tengah atas */}
+      <div className="mb-6">
+        <img 
+          src="/logo-kkq.png" 
+          alt="Logo" 
+          className="h-16 sm:h-20 w-auto mx-auto opacity-100 hover:scale-105 transition-all duration-300"
+        />
+      </div>
+      
       <div className="panel p-8 w-full max-w-md">
         <h1 className="text-3xl font-bold text-yellow-300 text-center mb-8">Admin Login</h1>
         <form onSubmit={handleLogin} className="space-y-6">

@@ -10,8 +10,8 @@ export interface Group {
 export interface Donator {
   id: string;
   name: string;
-  groupId: string;
-  groupName: string;
+  groupId: string | null;  // null for individual donors
+  groupName: string | null;  // null for individual donors
   totalDonations: number;
   donationCount: number;
   createdAt: Date;
@@ -23,8 +23,8 @@ export interface Donation {
   donatorId: string;
   donatorName: string;
   amount: number;
-  groupId: string;
-  groupName: string;
+  groupId: string | null;  // null for individual donors
+  groupName: string | null;  // null for individual donors
   notes?: string;
   createdAt: Date;
   createdBy?: string;

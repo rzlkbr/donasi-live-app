@@ -16,8 +16,8 @@ interface Group {
 interface Donator {
   id: string;
   name: string;
-  groupId: string;
-  groupName: string;
+  groupId: string | null;
+  groupName: string | null;
   totalDonations: number;
   donationCount: number;
 }
@@ -198,8 +198,8 @@ export default function DashboardPage() {
     
     console.log('Form submitted with:', { donatorName, selectedGroup, amount, notes });
     
-    if (!donatorName.trim() || !selectedGroup || !amount) {
-      setMessage('Error: Nama Donatur, Kelompok, dan Nominal wajib diisi.');
+    if (!donatorName.trim() || !amount) {
+      setMessage('Error: Nama Donatur dan Nominal wajib diisi.');
       return;
     }
 
@@ -208,9 +208,10 @@ export default function DashboardPage() {
       return;
     }
 
-    // Cari nama kelompok berdasarkan ID yang dipilih
-    const selectedGroupData = groups.find(group => group.id === selectedGroup);
-    const groupName = selectedGroupData ? selectedGroupData.name : 'Kelompok Tidak Diketahui';
+    // Cari nama kelompok berdasarkan ID yang dipilih (jika ada)
+    const selectedGroupData = selectedGroup ? groups.find(group => group.id === selectedGroup) : null;
+    const groupName = selectedGroupData ? selectedGroupData.name : null;
+    const isIndividualDonor = !selectedGroup;
 
     setIsLoading(true);
     setMessage('');
@@ -230,8 +231,8 @@ export default function DashboardPage() {
         // Donatur baru, buat dokumen donatur
         const donatorData = {
           name: donatorName.trim(),
-          groupId: selectedGroup,
-          groupName: groupName,
+          groupId: selectedGroup || null,
+          groupName: groupName || null,
           totalDonations: Number(amount),
           donationCount: 1,
           createdAt: serverTimestamp(),
@@ -253,8 +254,8 @@ export default function DashboardPage() {
             donationCount: increment(1),
             lastUpdated: serverTimestamp(),
             // Update group jika berubah
-            groupId: selectedGroup,
-            groupName: groupName
+            groupId: selectedGroup || null,
+            groupName: groupName || null
           });
           console.log('Donator updated:', donatorId);
         } else {
@@ -262,8 +263,8 @@ export default function DashboardPage() {
           console.log('Donator not found, creating new one');
           const donatorData = {
             name: donatorName.trim(),
-            groupId: selectedGroup,
-            groupName: groupName,
+            groupId: selectedGroup || null,
+            groupName: groupName || null,
             totalDonations: Number(amount),
             donationCount: 1,
             createdAt: serverTimestamp(),
@@ -282,8 +283,8 @@ export default function DashboardPage() {
       const donationData = {
         donatorId: donatorId,
         donatorName: donatorName.trim(),
-        groupId: selectedGroup,
-        groupName: groupName,
+        groupId: selectedGroup || null,
+        groupName: groupName || null,
         amount: Number(amount),
         notes: notes || '',
         createdAt: serverTimestamp(),
@@ -298,16 +299,21 @@ export default function DashboardPage() {
       
       console.log('Donation added with ID:', docRef.id);
       
-      // 4. Update totalDonations di dokumen group secara manual
-      const groupRef = doc(db, 'groups', selectedGroup);
-      await updateDoc(groupRef, {
-        totalDonations: increment(Number(amount)),
-        donationCount: increment(1),
-        lastUpdated: serverTimestamp()
-      });
+      // 4. Update totalDonations di dokumen group secara manual (jika ada group)
+      if (selectedGroup) {
+        const groupRef = doc(db, 'groups', selectedGroup);
+        await updateDoc(groupRef, {
+          totalDonations: increment(Number(amount)),
+          donationCount: increment(1),
+          lastUpdated: serverTimestamp()
+        });
+        console.log('Group totalDonations updated successfully');
+      }
       
-      console.log('Group totalDonations updated successfully');
-      setMessage(`Sukses! Donasi Rp ${Number(amount).toLocaleString('id-ID')} atas nama "${donatorName}" berhasil ditambahkan ke ${groupName}.`);
+      const successMessage = isIndividualDonor 
+        ? `Sukses! Donasi Rp ${Number(amount).toLocaleString('id-ID')} atas nama "${donatorName}" berhasil ditambahkan sebagai donatur individu.`
+        : `Sukses! Donasi Rp ${Number(amount).toLocaleString('id-ID')} atas nama "${donatorName}" berhasil ditambahkan ke ${groupName}.`;
+      setMessage(successMessage);
       
       // Refresh donators list
       await fetchDonators();
@@ -798,7 +804,9 @@ export default function DashboardPage() {
                       <div className="flex justify-between items-center">
                         <div>
                           <div className="text-yellow-200 font-semibold">{donator.name}</div>
-                          <div className="text-xs text-gray-400">{donator.groupName}</div>
+                          <div className="text-xs text-gray-400">
+                            {donator.groupName || <span className="text-blue-400">Donatur Individu</span>}
+                          </div>
                         </div>
                         <div className="text-xs text-green-400">
                           Total: Rp {donator.totalDonations.toLocaleString('id-ID')}
@@ -821,7 +829,7 @@ export default function DashboardPage() {
             {/* Pilih Kelompok dengan tombol Add Group */}
             <div>
               <label htmlFor="group" className="block text-sm font-medium text-yellow-200 mb-2">
-                Kelompok <span className="text-red-400">*</span>
+                Kelompok <span className="text-gray-400 text-xs">(Opsional - Kosongkan untuk donatur individu)</span>
               </label>
               <div className="flex gap-2">
                 {!showAddGroup ? (
@@ -830,10 +838,9 @@ export default function DashboardPage() {
                       id="group"
                       value={selectedGroup}
                       onChange={(e) => setSelectedGroup(e.target.value)}
-                      required
                       className="flex-1 input-inset px-3 py-2"
                     >
-                      <option value="">-- Pilih Kelompok --</option>
+                      <option value="">-- Donatur Individu (Tanpa Kelompok) --</option>
                       {groups.map((group) => (
                         <option key={group.id} value={group.id}>
                           {group.name}
@@ -884,6 +891,12 @@ export default function DashboardPage() {
                 <p className="text-xs text-green-400 mt-1">
                   <i className="fas fa-info-circle mr-1"></i>
                   Kelompok terisi otomatis dari data donatur
+                </p>
+              )}
+              {!selectedGroup && !showAddGroup && (
+                <p className="text-xs text-blue-400 mt-1">
+                  <i className="fas fa-user mr-1"></i>
+                  Donasi akan dicatat sebagai donatur individu
                 </p>
               )}
             </div>

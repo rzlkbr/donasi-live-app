@@ -289,7 +289,13 @@ export default function Home() {
                 <li key={donation.id} className="panel bg-opacity-20 p-3 rounded-lg flex justify-between items-center text-sm animate-slide-in" style={{animationDelay: `${index * 0.05}s`}}>
                   <div className="flex flex-col">
                     <span className="font-semibold text-white">
-                      {donation.donatorName ? `${donation.donatorName} - ${donation.groupName}` : donation.groupName || 'Kelompok Tidak Diketahui'}
+                      {donation.donatorName}
+                      {donation.groupName && (
+                        <span className="text-gray-400"> - {donation.groupName}</span>
+                      )}
+                      {!donation.groupName && (
+                        <span className="text-blue-400 text-xs ml-2">(Individu)</span>
+                      )}
                     </span>
                     <span className="text-xs text-gray-300">
                       {donation.createdAt && donation.createdAt.toDate ? 
@@ -339,7 +345,9 @@ export default function Home() {
                         <div className="flex justify-between items-start">
                           <div className="flex-1">
                             <div className="font-semibold text-yellow-200">{donator.name}</div>
-                            <div className="text-xs text-gray-400">{donator.groupName}</div>
+                            <div className="text-xs text-gray-400">
+                              {donator.groupName || <span className="text-blue-400">Donatur Individu</span>}
+                            </div>
                           </div>
                           <div className="text-right ml-2">
                             <div className="font-bold text-green-400 text-xs">
